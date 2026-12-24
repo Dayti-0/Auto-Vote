@@ -8,7 +8,7 @@
 
 {% if running %}
 <div class="flash flash-warning">
-    Le voting est en cours. Les modifications prendront effet au prochain redemarrage.
+    Le voting est en cours. Les modifications prendront effet au prochain redémarrage.
 </div>
 {% endif %}
 
@@ -16,22 +16,25 @@
 <div class="card">
     <h3>Ajouter un compte</h3>
     <form method="POST" action="{{ url_for('add_account') }}" class="form-inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="form-group">
             <label for="pseudo">Pseudo Minecraft</label>
-            <input type="text" id="pseudo" name="pseudo" placeholder="MonPseudo" required>
+            <input type="text" id="pseudo" name="pseudo" placeholder="MonPseudo" maxlength="32"
+                   autocomplete="off" spellcheck="false" required>
         </div>
         <div class="form-group">
             <label for="proxy">Proxy (optionnel)</label>
-            <input type="text" id="proxy" name="proxy" placeholder="null, auto, ou http://ip:port">
-            <small class="help-text">Laisser vide = IP locale | "auto" = ProxyScrape | URL = proxy manuel</small>
+            <input type="text" id="proxy" name="proxy" placeholder="vide, auto, ou http://ip:port"
+                   autocomplete="off" spellcheck="false">
         </div>
         <button type="submit" class="btn btn-success">Ajouter</button>
     </form>
+    <small class="help-text">Proxy vide = IP locale | "auto" = ProxyScrape | URL = proxy manuel</small>
 </div>
 
 <!-- Liste des comptes -->
 <div class="card">
-    <h3>Comptes configures ({{ accounts|length }})</h3>
+    <h3>Comptes configurés ({{ accounts|length }})</h3>
 
     {% if accounts %}
     <div class="table-container">
@@ -46,15 +49,18 @@
             </thead>
             <tbody>
                 {% for acc in accounts %}
-                <tr id="row-{{ loop.index0 }}">
+                {% set form_id = 'edit-' ~ loop.index0 %}
+                <tr>
                     <td>{{ loop.index }}</td>
                     <td>
                         <span class="display-mode">
                             <strong>{{ acc.pseudo }}</strong>
+                            {% if acc.pseudo == placeholder_pseudo %}
+                                <span class="badge badge-cooldown">à remplacer</span>
+                            {% endif %}
                         </span>
-                        <form method="POST" action="{{ url_for('edit_account', index=loop.index0) }}" class="edit-form" style="display:none">
-                            <input type="text" name="pseudo" value="{{ acc.pseudo }}" required>
-                        </form>
+                        <input type="text" name="pseudo" form="{{ form_id }}" value="{{ acc.pseudo }}"
+                               class="edit-mode" aria-label="Pseudo" maxlength="32" required hidden>
                     </td>
                     <td>
                         <span class="display-mode">
@@ -66,15 +72,24 @@
                                 <span class="text-muted">IP locale</span>
                             {% endif %}
                         </span>
-                        <form method="POST" action="{{ url_for('edit_account', index=loop.index0) }}" class="edit-form" style="display:none">
-                            <input type="text" name="proxy" value="{{ acc.proxy or '' }}" placeholder="null, auto, ou http://...">
-                        </form>
+                        <input type="text" name="proxy" form="{{ form_id }}" value="{{ acc.proxy or '' }}"
+                               class="edit-mode" aria-label="Proxy" placeholder="vide, auto, ou http://..." hidden>
                     </td>
-                    <td class="actions">
-                        <button type="button" class="btn btn-sm btn-edit" onclick="toggleEdit({{ loop.index0 }})">Modifier</button>
-                        <form method="POST" action="{{ url_for('delete_account', index=loop.index0) }}" class="inline-form" onsubmit="return confirm('Supprimer le compte {{ acc.pseudo }} ?')">
-                            <button type="submit" class="btn btn-sm btn-danger">Supprimer</button>
-                        </form>
+                    <td>
+                        <div class="actions">
+                            <form method="POST" id="{{ form_id }}" class="inline-form edit-mode" hidden
+                                  action="{{ url_for('edit_account', index=loop.index0) }}">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit" class="btn btn-sm btn-success">Sauvegarder</button>
+                            </form>
+                            <button type="button" class="btn btn-sm btn-edit">Modifier</button>
+                            <form method="POST" action="{{ url_for('delete_account', index=loop.index0) }}"
+                                  class="inline-form delete-form" data-pseudo="{{ acc.pseudo }}">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <input type="hidden" name="pseudo" value="{{ acc.pseudo }}">
+                                <button type="submit" class="btn btn-sm btn-danger">Supprimer</button>
+                            </form>
+                        </div>
                     </td>
                 </tr>
                 {% endfor %}
@@ -82,70 +97,35 @@
         </table>
     </div>
     {% else %}
-    <p class="info-text">Aucun compte configure. Ajoutez un compte ci-dessus.</p>
+    <p class="info-text">Aucun compte configuré. Ajoute un compte ci-dessus.</p>
     {% endif %}
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-function toggleEdit(index) {
-    var row = document.getElementById('row-' + index);
-    var displays = row.querySelectorAll('.display-mode');
-    var forms = row.querySelectorAll('.edit-form');
-    var btn = row.querySelector('.btn-edit');
-
-    var isEditing = forms[0].style.display !== 'none';
-
-    if (isEditing) {
-        // Annuler l'edition
-        displays.forEach(function(el) { el.style.display = ''; });
-        forms.forEach(function(el) { el.style.display = 'none'; });
-        btn.textContent = 'Modifier';
-    } else {
-        // Activer l'edition
-        displays.forEach(function(el) { el.style.display = 'none'; });
-        forms.forEach(function(el) { el.style.display = ''; });
-        btn.textContent = 'Annuler';
-
-        // Ajouter un bouton de sauvegarde (fusionne les 2 formulaires)
-        var pseudoInput = forms[0].querySelector('input[name="pseudo"]');
-        var proxyInput = forms[1].querySelector('input[name="proxy"]');
-
-        // Utiliser le premier formulaire pour soumettre les deux valeurs
-        if (!forms[0].querySelector('input[name="proxy"]')) {
-            var hiddenProxy = document.createElement('input');
-            hiddenProxy.type = 'hidden';
-            hiddenProxy.name = 'proxy';
-            hiddenProxy.className = 'proxy-sync';
-            forms[0].appendChild(hiddenProxy);
+document.querySelectorAll('.btn-edit').forEach(function (button) {
+    button.addEventListener('click', function () {
+        var row = button.closest('tr');
+        var editing = row.classList.toggle('editing');
+        row.querySelectorAll('.display-mode').forEach(function (el) { el.hidden = editing; });
+        row.querySelectorAll('.edit-mode').forEach(function (el) { el.hidden = !editing; });
+        button.textContent = editing ? 'Annuler' : 'Modifier';
+        if (editing) {
+            row.querySelector('input[name="pseudo"].edit-mode').focus();
+        } else {
+            // Annuler : remettre les valeurs d'origine
+            row.querySelectorAll('input.edit-mode').forEach(function (el) { el.value = el.defaultValue; });
         }
+    });
+});
 
-        // Synchroniser la valeur proxy au submit
-        forms[0].onsubmit = function() {
-            var proxySync = forms[0].querySelector('.proxy-sync');
-            if (proxySync) {
-                proxySync.value = proxyInput.value;
-            }
-        };
-
-        // Ajouter bouton Sauvegarder si pas deja present
-        var actionsTd = row.querySelector('.actions');
-        if (!actionsTd.querySelector('.btn-save')) {
-            var saveBtn = document.createElement('button');
-            saveBtn.type = 'button';
-            saveBtn.className = 'btn btn-sm btn-success btn-save';
-            saveBtn.textContent = 'Sauvegarder';
-            saveBtn.onclick = function() {
-                var proxySync = forms[0].querySelector('.proxy-sync');
-                if (proxySync) {
-                    proxySync.value = proxyInput.value;
-                }
-                forms[0].submit();
-            };
-            actionsTd.insertBefore(saveBtn, actionsTd.firstChild);
+document.querySelectorAll('.delete-form').forEach(function (form) {
+    form.addEventListener('submit', function (event) {
+        if (!confirm('Supprimer le compte ' + form.dataset.pseudo + ' ?')) {
+            event.preventDefault();
         }
-    }
-}
+    });
+});
 </script>
 {% endblock %}

@@ -8,13 +8,14 @@
 
 {% if running %}
 <div class="flash flash-warning">
-    Le voting est en cours. Les modifications prendront effet au prochain redemarrage.
+    Le voting est en cours. Les modifications prendront effet au prochain redémarrage.
 </div>
 {% endif %}
 
 <form method="POST" action="{{ url_for('save_settings') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
-    <!-- Parametres navigateur -->
+    <!-- Paramètres navigateur -->
     <div class="card">
         <h3>Navigateur</h3>
         <div class="form-row">
@@ -23,7 +24,7 @@
                     <input type="checkbox" name="headless" {{ 'checked' if config.get('headless', True) }}>
                     Mode headless (invisible)
                 </label>
-                <small class="help-text">Decocher pour voir le navigateur (debug)</small>
+                <small class="help-text">Décocher pour voir le navigateur (debug)</small>
             </div>
             <div class="form-group">
                 <label for="slow_mo">Slow motion (ms)</label>
@@ -33,7 +34,7 @@
             <div class="form-group">
                 <label for="log_level">Niveau de log</label>
                 <select id="log_level" name="log_level">
-                    {% for level in ['DEBUG', 'INFO', 'WARNING', 'ERROR'] %}
+                    {% for level in log_levels %}
                     <option value="{{ level }}" {{ 'selected' if config.get('log_level', 'INFO') == level }}>{{ level }}</option>
                     {% endfor %}
                 </select>
@@ -42,73 +43,30 @@
     </div>
 
     <!-- Sites de vote -->
-    {% set sites = config.get('sites', {}) %}
-
+    {% for site, values in sites %}
     <div class="card">
-        <h3>serveur-minecraft-vote.fr</h3>
-        <small class="help-text site-desc">Necessite un clic sur le bouton "Voter"</small>
-        {% set smv = sites.get('serveur_minecraft_vote', {}) %}
+        <h3>{{ site.label }}</h3>
+        <small class="help-text site-desc">{{ site.description }}</small>
         <div class="form-row">
             <div class="form-group">
                 <label class="checkbox-label">
-                    <input type="checkbox" name="serveur_minecraft_vote_enabled" {{ 'checked' if smv.get('enabled', True) }}>
-                    Active
+                    <input type="checkbox" name="{{ site.key }}_enabled" {{ 'checked' if values.enabled }}>
+                    Activé
                 </label>
             </div>
             <div class="form-group">
-                <label>Intervalle (min)</label>
-                <input type="number" name="serveur_minecraft_vote_interval" value="{{ smv.get('interval_minutes', 90) }}" min="1">
+                <label for="{{ site.key }}_interval">Intervalle (min)</label>
+                <input type="number" id="{{ site.key }}_interval" name="{{ site.key }}_interval"
+                       value="{{ values.interval_minutes }}" min="1" required>
             </div>
             <div class="form-group">
-                <label>Delai aleatoire max (min)</label>
-                <input type="number" name="serveur_minecraft_vote_delay" value="{{ smv.get('random_delay_max', 0) }}" min="0">
+                <label for="{{ site.key }}_delay">Délai aléatoire max (min)</label>
+                <input type="number" id="{{ site.key }}_delay" name="{{ site.key }}_delay"
+                       value="{{ values.random_delay_max }}" min="0" required>
             </div>
         </div>
     </div>
-
-    <div class="card">
-        <h3>serveur-prive.net</h3>
-        <small class="help-text site-desc">Vote comptabilise au chargement de la page</small>
-        {% set sp = sites.get('serveur_prive', {}) %}
-        <div class="form-row">
-            <div class="form-group">
-                <label class="checkbox-label">
-                    <input type="checkbox" name="serveur_prive_enabled" {{ 'checked' if sp.get('enabled', True) }}>
-                    Active
-                </label>
-            </div>
-            <div class="form-group">
-                <label>Intervalle (min)</label>
-                <input type="number" name="serveur_prive_interval" value="{{ sp.get('interval_minutes', 90) }}" min="1">
-            </div>
-            <div class="form-group">
-                <label>Delai aleatoire max (min)</label>
-                <input type="number" name="serveur_prive_delay" value="{{ sp.get('random_delay_max', 0) }}" min="0">
-            </div>
-        </div>
-    </div>
-
-    <div class="card">
-        <h3>serveur-minecraft.com</h3>
-        <small class="help-text site-desc">Vote comptabilise au chargement de la page</small>
-        {% set sm = sites.get('serveur_minecraft', {}) %}
-        <div class="form-row">
-            <div class="form-group">
-                <label class="checkbox-label">
-                    <input type="checkbox" name="serveur_minecraft_enabled" {{ 'checked' if sm.get('enabled', True) }}>
-                    Active
-                </label>
-            </div>
-            <div class="form-group">
-                <label>Intervalle (min)</label>
-                <input type="number" name="serveur_minecraft_interval" value="{{ sm.get('interval_minutes', 180) }}" min="1">
-            </div>
-            <div class="form-group">
-                <label>Delai aleatoire max (min)</label>
-                <input type="number" name="serveur_minecraft_delay" value="{{ sm.get('random_delay_max', 0) }}" min="0">
-            </div>
-        </div>
-    </div>
+    {% endfor %}
 
     <div class="form-actions">
         <button type="submit" class="btn btn-success">Sauvegarder</button>

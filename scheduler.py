@@ -3,7 +3,8 @@ import logging
 import random
 from datetime import datetime, timedelta
 
-from browser import BrowserManager
+from browser import BrowserManager, mask_proxy
+from stats import VoteStats
 from voters.base import BaseVoter
 
 logger = logging.getLogger("auto-voter")
@@ -46,15 +47,19 @@ class AccountVoters:
 class VoteScheduler:
     """Gère les timers indépendants pour chaque site de vote, par compte."""
 
-    def __init__(self, browser: BrowserManager, account_groups: list[AccountVoters]):
+    def __init__(self, browser: BrowserManager, account_groups: list[AccountVoters],
+                 stats: VoteStats | None = None):
         self.browser = browser
         self.account_groups = account_groups
+        self.stats = stats
         self._tasks: list[asyncio.Task] = []
         # Un lock par pseudo pour éviter les conflits de session sur survivalworld.fr
         # Les comptes différents peuvent voter en parallèle
         self._vote_locks: dict[str, asyncio.Lock] = {
             ag.pseudo: asyncio.Lock() for ag in account_groups
         }
+        # Un seul redémarrage du navigateur à la fois, même si plusieurs comptes le voient planté
+        self._restart_lock = asyncio.Lock()
         # Comptes dont l'IP proxy a déjà été vérifiée (évite de vérifier 3x)
         self._ip_verified: set[str] = set()
 
@@ -70,7 +75,9 @@ class VoteScheduler:
                 self._tasks.append(
                     asyncio.create_task(self._vote_loop(ag, voter, stagger_index=i))
                 )
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        for result in await asyncio.gather(*self._tasks, return_exceptions=True):
+            if isinstance(result, Exception):
+                logger.error("Boucle de vote interrompue : %s", result)
 
     async def stop(self):
         """Arrête toutes les boucles de vote."""
@@ -104,6 +111,7 @@ class VoteScheduler:
         while True:
             delay = self._compute_smart_delay(voter)
             next_time = datetime.now() + timedelta(seconds=delay)
+            voter.next_run = next_time
             logger.info(
                 "[%s][%s] Prochain vote à %s (dans %dm%ds)",
                 account.pseudo,
@@ -120,15 +128,10 @@ class VoteScheduler:
         lock = self._vote_locks[account.pseudo]
         async with lock:
             page = None
+            voter.voting = True
+            voter.next_run = None
             try:
-                if not self.browser.is_running:
-                    await self.browser.restart()
-                    # Recréer tous les contextes après un restart du navigateur
-                    for ag in self.account_groups:
-                        await self.browser.create_context(
-                            ag.pseudo, ag.proxy,
-                            latency_ms=ag.proxy_latency_ms,
-                        )
+                await self._ensure_browser_running()
 
                 page = await self.browser.new_page(account.pseudo)
                 success = await voter.vote(page)
@@ -173,8 +176,11 @@ class VoteScheduler:
                                 account.pseudo, voter.name, MAX_PROXY_RETRIES,
                             )
 
+                if success and self.stats:
+                    self.stats.record_vote(account.pseudo, voter.name)
+
             except Exception as e:
-                logger.error("[%s][%s] Erreur inattendue: %s", account.pseudo, voter.name, e)
+                voter.record_failure(f"Erreur inattendue: {e}")
                 try:
                     await self.browser.restart_context(
                         account.pseudo, account.proxy,
@@ -187,11 +193,24 @@ class VoteScheduler:
                     )
 
             finally:
+                voter.voting = False
                 if page and not page.is_closed():
                     try:
                         await page.close()
                     except Exception:
                         pass
+
+    async def _ensure_browser_running(self):
+        """Relance le navigateur et recrée tous les contextes s'il a planté."""
+        async with self._restart_lock:
+            if self.browser.is_running:
+                return
+            await self.browser.restart()
+            for ag in self.account_groups:
+                await self.browser.create_context(
+                    ag.pseudo, ag.proxy,
+                    latency_ms=ag.proxy_latency_ms,
+                )
 
     async def _verify_proxy_ip(self, account: AccountVoters):
         """Vérifie que le proxy donne bien une IP différente de l'IP locale.
@@ -283,7 +302,7 @@ class VoteScheduler:
             else:
                 logger.warning(
                     "[%s] Aucun proxy disponible, vote avec le proxy actuel (%s)",
-                    account.pseudo, account.proxy or "IP locale",
+                    account.pseudo, mask_proxy(account.proxy) if account.proxy else "IP locale",
                 )
         except Exception as e:
             logger.error("[%s] Erreur rotation proxy: %s — on garde l'actuel", account.pseudo, e)
@@ -293,7 +312,6 @@ class VoteScheduler:
         """Calcule le délai en tenant compte du cooldown détecté sur le site."""
         if voter.next_vote_available:
             remaining = (voter.next_vote_available - datetime.now()).total_seconds()
-            voter.next_vote_available = None  # Reset après utilisation
             if remaining > 0:
                 # Ajouter 1-3 min de marge après l'expiration du cooldown
                 jitter = random.randint(60, 180)

@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import random
@@ -14,19 +15,24 @@ USER_AGENT = (
 
 
 def _find_chromium_executable() -> str | None:
-    """Cherche l'exécutable Chromium dans le cache Playwright."""
-    cache_dir = os.path.expanduser("~/.cache/ms-playwright")
-    if not os.path.isdir(cache_dir):
-        return None
-    # Chercher les dossiers chromium-* triés par version décroissante
-    candidates = sorted(
-        [d for d in os.listdir(cache_dir) if d.startswith("chromium-")],
-        reverse=True,
-    )
-    for candidate in candidates:
-        exe = os.path.join(cache_dir, candidate, "chrome-linux", "chrome")
-        if os.path.isfile(exe):
-            return exe
+    """Cherche une version de Chromium déjà téléchargée par Playwright (la plus récente)."""
+    cache_dirs = [
+        os.environ.get("PLAYWRIGHT_BROWSERS_PATH", ""),
+        os.path.expanduser("~/.cache/ms-playwright"),  # Linux
+        os.path.expanduser("~/AppData/Local/ms-playwright"),  # Windows
+    ]
+    executables = ("chrome-linux64/chrome", "chrome-linux/chrome",
+                   "chrome-win64/chrome.exe", "chrome-win/chrome.exe")
+    for cache_dir in cache_dirs:
+        if not os.path.isdir(cache_dir):
+            continue
+        versions = [d.removeprefix("chromium-") for d in os.listdir(cache_dir)
+                    if d.startswith("chromium-")]
+        for version in sorted((v for v in versions if v.isdigit()), key=int, reverse=True):
+            for executable in executables:
+                exe = os.path.join(cache_dir, f"chromium-{version}", *executable.split("/"))
+                if os.path.isfile(exe):
+                    return exe
     return None
 
 
@@ -74,10 +80,11 @@ class BrowserManager:
             "slow_mo": self.slow_mo,
         }
         # Utiliser un exécutable Chromium déjà installé si la version par défaut est absente
-        exe = _find_chromium_executable()
-        if exe:
-            launch_kwargs["executable_path"] = exe
-            logger.debug("Utilisation de Chromium: %s", exe)
+        if not os.path.isfile(self._playwright.chromium.executable_path):
+            exe = _find_chromium_executable()
+            if exe:
+                launch_kwargs["executable_path"] = exe
+                logger.debug("Utilisation de Chromium: %s", exe)
 
         self._browser = await self._playwright.chromium.launch(**launch_kwargs)
         logger.debug("Navigateur lancé avec succès")
@@ -109,7 +116,7 @@ class BrowserManager:
             )
             logger.info(
                 "[%s] Contexte créé avec proxy: %s (timeout adapté: %ds pour ~%.0fms de latence)",
-                pseudo, _mask_proxy(proxy), nav_timeout // 1000,
+                pseudo, mask_proxy(proxy), nav_timeout // 1000,
                 self._proxy_latencies.get(pseudo, 0),
             )
         else:
@@ -166,24 +173,29 @@ class BrowserManager:
     async def close(self):
         """Ferme le navigateur proprement."""
         logger.info("Fermeture du navigateur")
-        for pseudo, context in self._contexts.items():
+        for context in self._contexts.values():
             try:
                 await context.close()
             except Exception:
                 pass
         self._contexts.clear()
+        # Un navigateur planté peut refuser de se fermer : continuer quand même
         if self._browser:
-            await self._browser.close()
+            try:
+                await self._browser.close()
+            except Exception as e:
+                logger.debug("Fermeture du navigateur: %s", e)
             self._browser = None
         if self._playwright:
-            await self._playwright.stop()
+            try:
+                await self._playwright.stop()
+            except Exception as e:
+                logger.debug("Arrêt de Playwright: %s", e)
             self._playwright = None
 
     async def restart(self):
         """Redémarre le navigateur en cas de crash."""
         logger.warning("Redémarrage du navigateur...")
-        # Sauvegarder les infos des contextes pour les recréer
-        old_contexts = dict(self._contexts)
         await self.close()
         await self.start()
         # Note : les contextes doivent être recréés par l'appelant
@@ -204,6 +216,18 @@ class BrowserManager:
         return self._browser is not None and self._browser.is_connected()
 
 
+def _split_proxy(proxy_str: str) -> tuple[str, str, str]:
+    """Découpe scheme://user:pass@host:port en (scheme, "user:pass" ou "", host:port).
+
+    Le dernier @ sépare les identifiants de l'hôte : un mot de passe peut en contenir un.
+    """
+    scheme, sep, rest = proxy_str.partition("://")
+    if not sep:
+        scheme, rest = "", proxy_str
+    auth, _, host = rest.rpartition("@")
+    return scheme, auth, host
+
+
 def _parse_proxy(proxy_str: str) -> dict:
     """Parse une chaîne proxy en dict Playwright.
 
@@ -213,52 +237,28 @@ def _parse_proxy(proxy_str: str) -> dict:
       - socks5://ip:port
       - socks5://user:pass@ip:port
     """
-    result = {"server": proxy_str}
-
-    # Extraire user:pass si présent
-    # Format: scheme://user:pass@host:port
-    if "@" in proxy_str:
-        scheme_rest = proxy_str.split("://", 1)
-        if len(scheme_rest) == 2:
-            scheme = scheme_rest[0]
-            rest = scheme_rest[1]
-            auth_host = rest.split("@", 1)
-            if len(auth_host) == 2:
-                auth = auth_host[0]
-                host = auth_host[1]
-                result["server"] = f"{scheme}://{host}"
-                user_pass = auth.split(":", 1)
-                result["username"] = user_pass[0]
-                if len(user_pass) == 2:
-                    result["password"] = user_pass[1]
-
+    scheme, auth, host = _split_proxy(proxy_str)
+    if not auth:
+        return {"server": proxy_str}
+    result = {"server": f"{scheme}://{host}" if scheme else host}
+    user, sep, password = auth.partition(":")
+    result["username"] = user
+    if sep:
+        result["password"] = password
     return result
 
 
-def _mask_proxy(proxy_str: str) -> str:
-    """Masque le mot de passe dans une chaîne proxy pour les logs."""
-    if "@" not in proxy_str:
+def mask_proxy(proxy_str: str) -> str:
+    """Masque le mot de passe dans une chaîne proxy, pour les logs et l'interface."""
+    scheme, auth, host = _split_proxy(proxy_str)
+    if not auth:
         return proxy_str
-    scheme_rest = proxy_str.split("://", 1)
-    if len(scheme_rest) != 2:
-        return proxy_str
-    scheme = scheme_rest[0]
-    rest = scheme_rest[1]
-    auth_host = rest.split("@", 1)
-    if len(auth_host) != 2:
-        return proxy_str
-    auth = auth_host[0]
-    host = auth_host[1]
-    user_pass = auth.split(":", 1)
-    user = user_pass[0]
-    return f"{scheme}://{user}:***@{host}"
+    prefix = f"{scheme}://" if scheme else ""
+    return f"{prefix}{auth.partition(':')[0]}:***@{host}"
 
 
 async def human_delay(min_sec: float = 1.0, max_sec: float = 3.0):
     """Attend un délai aléatoire pour simuler un comportement humain."""
-    import asyncio
     delay = random.uniform(min_sec, max_sec)
     logger.debug("Délai humain: %.1fs", delay)
     await asyncio.sleep(delay)
-
-

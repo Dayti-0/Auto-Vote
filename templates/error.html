@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Erreur{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <h1>Configuration illisible</h1>
+</div>
+
+<div class="card">
+    <pre class="error-detail">{{ message }}</pre>
+    <p class="info-text">Corrige config.yaml, puis recharge cette page.</p>
+</div>
+{% endblock %}

@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}Auto-Voter{% endblock %} - SurvivalWorld</title>
+    <link rel="icon" href="{{ url_for('static', filename='favicon.svg') }}" type="image/svg+xml">
     <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
     {% block head %}{% endblock %}
 </head>
@@ -15,23 +16,23 @@
         </div>
         <ul class="nav-links">
             <li class="{{ 'active' if request.endpoint == 'dashboard' }}">
-                <a href="{{ url_for('dashboard') }}">
-                    <span class="icon">&#9632;</span> Dashboard
+                <a href="{{ url_for('dashboard') }}" title="Dashboard">
+                    <span class="icon" aria-hidden="true">&#9632;</span> <span class="nav-label">Dashboard</span>
                 </a>
             </li>
             <li class="{{ 'active' if request.endpoint == 'accounts' }}">
-                <a href="{{ url_for('accounts') }}">
-                    <span class="icon">&#9998;</span> Comptes
+                <a href="{{ url_for('accounts') }}" title="Comptes">
+                    <span class="icon" aria-hidden="true">&#9998;</span> <span class="nav-label">Comptes</span>
                 </a>
             </li>
             <li class="{{ 'active' if request.endpoint == 'settings' }}">
-                <a href="{{ url_for('settings') }}">
-                    <span class="icon">&#9881;</span> Configuration
+                <a href="{{ url_for('settings') }}" title="Configuration">
+                    <span class="icon" aria-hidden="true">&#9881;</span> <span class="nav-label">Configuration</span>
                 </a>
             </li>
             <li class="{{ 'active' if request.endpoint == 'logs' }}">
-                <a href="{{ url_for('logs') }}">
-                    <span class="icon">&#9776;</span> Logs
+                <a href="{{ url_for('logs') }}" title="Logs">
+                    <span class="icon" aria-hidden="true">&#9776;</span> <span class="nav-label">Logs</span>
                 </a>
             </li>
         </ul>
