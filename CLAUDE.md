@@ -55,23 +55,42 @@ Le site `https://survivalworld.fr/vote` contient :
 ## Architecture du projet
 
 ```
-minecraft-voter/
+Auto-Vote/
 ├── CLAUDE.md
+├── README.md
 ├── config.yaml           # Configuration utilisateur
-├── requirements.txt
-├── main.py               # Point d'entrée, boucle principale
+├── requirements.txt      # requirements-dev.txt : la même chose, plus pytest
+├── main.py               # Point d'entrée en console (start.bat)
+├── web_app.py            # Interface web Flask (start_web.bat)
+├── vote_manager.py       # Démarre et arrête les votes pour l'interface web (thread à part)
+├── config.py             # Lecture, écriture et vérification de config.yaml, commun aux deux
+├── stats.py              # Compteurs de votes conservés (data/votes.json)
 ├── scheduler.py          # Gestion des timers indépendants par site
 ├── browser.py            # Gestion du navigateur Playwright (init, cleanup)
+├── proxy_manager.py      # Proxies automatiques
 ├── logger_setup.py       # Configuration du logging (fichier + console)
 ├── voters/
-│   ├── __init__.py
-│   ├── base.py           # Classe abstraite BaseVoter
+│   ├── __init__.py       # Table SITES (sites, intervalles par défaut) et build_voters
+│   ├── base.py           # Classe abstraite BaseVoter : le parcours de vote complet
 │   ├── serveur_minecraft_vote.py   # 1h30 - clic sur "Voter"
 │   ├── serveur_prive.py            # 1h30 - juste charger la page
 │   └── serveur_minecraft.py        # 3h - juste charger la page
+├── templates/, static/   # Pages de l'interface web
+├── tests/                # pytest ; faux_site.py remplace survivalworld.fr et les sites de vote
 └── logs/
     └── votes.log         # Fichier de log rotatif
 ```
+
+## Tests
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+```
+
+- Les tests ne votent jamais pour de vrai : `tests/faux_site.py` répond à la place des sites, toute autre adresse est refusée.
+- Nouveau site de vote : l'ajouter à `SITES` (`voters/__init__.py`), l'interface web le prend toute seule.
+- Interface web : écoute sur 127.0.0.1 seulement, jamais `debug=True` (il permet d'exécuter du code à distance). Chaque formulaire porte `csrf_token`. Jamais de mot de passe de proxy dans une page, une API ou un log (`mask_proxy`).
 
 ## Fichier config.yaml
 
