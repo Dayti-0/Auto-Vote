@@ -6,8 +6,10 @@ from logging.handlers import RotatingFileHandler
 def setup_logger(log_level: str = "INFO", log_file: str = "logs/votes.log") -> logging.Logger:
     """Configure le logging avec double sortie : console (coloré) + fichier rotatif."""
     logger = logging.getLogger("auto-voter")
-    logger.setLevel(getattr(logging, log_level.upper(), logging.INFO))
+    level = getattr(logging, str(log_level).upper(), logging.INFO)
+    logger.setLevel(level)
 
+    # Déjà configuré : seul le niveau peut changer
     if logger.handlers:
         return logger
 
@@ -17,7 +19,6 @@ def setup_logger(log_level: str = "INFO", log_file: str = "logs/votes.log") -> l
 
     # Handler console avec couleurs ANSI
     console_handler = logging.StreamHandler()
-    console_handler.setLevel(getattr(logging, log_level.upper(), logging.INFO))
     console_handler.setFormatter(ColorFormatter(fmt, datefmt))
     logger.addHandler(console_handler)
 
@@ -32,7 +33,6 @@ def setup_logger(log_level: str = "INFO", log_file: str = "logs/votes.log") -> l
         backupCount=5,
         encoding="utf-8",
     )
-    file_handler.setLevel(logging.DEBUG)
     file_handler.setFormatter(logging.Formatter(fmt, datefmt))
     logger.addHandler(file_handler)
 
@@ -53,5 +53,10 @@ class ColorFormatter(logging.Formatter):
 
     def format(self, record):
         color = self.COLORS.get(record.levelno, self.RESET)
-        record.levelname = f"{color}{record.levelname}{self.RESET}"
-        return super().format(record)
+        original = record.levelname
+        record.levelname = f"{color}{original}{self.RESET}"
+        try:
+            return super().format(record)
+        finally:
+            # Le même message part ensuite dans le fichier, qui doit rester sans couleurs
+            record.levelname = original
