@@ -1,4 +1,6 @@
 import logging
+import re
+from datetime import datetime, timedelta
 
 from playwright.async_api import Page
 
@@ -6,6 +8,19 @@ from browser import human_delay
 from voters.base import BaseVoter
 
 logger = logging.getLogger("auto-voter")
+
+_WAIT_UNITS = {"h": "hours", "m": "minutes", "s": "seconds"}
+
+
+def parse_wait_time(text: str) -> timedelta | None:
+    """Lit une durée du genre « 1 heure 20 minutes » ou « 1h20 ». None si aucune n'est trouvée."""
+    # « 1h20 » : les minutes n'ont pas d'unité
+    text = re.sub(r"(\d+\s*h(?:eures?)?)\s*(\d+)(?!\s*[a-z\d])", r"\1 \2m", text.lower())
+    parts = re.findall(r"(\d+)\s*(h|m|s)(?:eures?|in(?:ute)?s?|ec(?:onde)?s?)?(?![a-z])", text)
+    wait = timedelta()
+    for value, unit in parts:
+        wait += timedelta(**{_WAIT_UNITS[unit]: int(value)})
+    return wait if wait > timedelta() else None
 
 
 class ServeurMinecraftVoteVoter(BaseVoter):
@@ -45,7 +60,7 @@ class ServeurMinecraftVoteVoter(BaseVoter):
             except Exception:
                 logger.debug("%s Champ pseudo non trouvé ou déjà rempli", self.log_prefix)
 
-            # 4. Cliquer sur le bouton de vote (#vote-action)
+            # 3. Cliquer sur le bouton de vote (#vote-action)
             logger.debug("%s Recherche du bouton de vote (#vote-action)", self.log_prefix)
             vote_button = page.locator("#vote-action")
             try:
@@ -64,7 +79,7 @@ class ServeurMinecraftVoteVoter(BaseVoter):
             await vote_button.click()
             logger.debug("%s Bouton de vote cliqué", self.log_prefix)
 
-            # 5. Vérifier la réponse via les messages toast
+            # 4. Vérifier la réponse via les messages toast
             await human_delay(1.0, 2.0)
             toast = page.locator(".toast-container")
             try:
@@ -72,8 +87,10 @@ class ServeurMinecraftVoteVoter(BaseVoter):
                 toast_text = await toast.inner_text()
                 logger.debug("%s Toast détecté: %s", self.log_prefix, toast_text[:100])
 
-                if "devez attendre" in toast_text.lower() or "attendre" in toast_text.lower():
+                if "attendre" in toast_text.lower():
                     logger.info("%s Vote en cooldown sur le site externe: %s", self.log_prefix, toast_text.strip()[:80])
+                    wait = parse_wait_time(toast_text) or timedelta(minutes=self.interval_minutes)
+                    self.record_cooldown(datetime.now() + wait)
                     return False
 
                 if "licitation" in toast_text or "merci" in toast_text.lower() or "succ" in toast_text.lower():
@@ -83,7 +100,7 @@ class ServeurMinecraftVoteVoter(BaseVoter):
             except Exception:
                 logger.debug("%s Pas de toast détecté, vérification alternative", self.log_prefix)
 
-            # 6. Fallback : chercher un message de confirmation dans la page
+            # 5. Fallback : chercher un message de confirmation dans la page
             try:
                 confirmation = page.locator(
                     "text=/[Ff]élicitation|[Vv]ote.*enregistr|[Vv]ote.*comptabilis|[Mm]erci|[Vv]ote.*réussi/"
@@ -91,9 +108,9 @@ class ServeurMinecraftVoteVoter(BaseVoter):
                 await confirmation.wait_for(state="visible", timeout=int(5000 * self.timeout_factor))
                 logger.debug("%s Message de confirmation détecté dans la page", self.log_prefix)
             except Exception:
-                logger.debug("%s Pas de confirmation explicite, le vote a probablement été envoyé", self.log_prefix)
+                logger.info("%s Pas de confirmation explicite, le vote a probablement été envoyé", self.log_prefix)
 
-            # 7. Délai final pour s'assurer que le vote est bien enregistré côté serveur
+            # 6. Délai final pour s'assurer que le vote est bien enregistré côté serveur
             await human_delay(2.0, 4.0)
             return True
 

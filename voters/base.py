@@ -10,6 +10,10 @@ logger = logging.getLogger("auto-voter")
 SURVIVALWORLD_VOTE_URL = "https://survivalworld.fr/vote"
 
 
+class VoteError(Exception):
+    """Le vote n'a pas pu aboutir, pour une raison connue."""
+
+
 class BaseVoter(ABC):
     """Classe abstraite pour les voters. Passe par survivalworld.fr/vote."""
 
@@ -20,11 +24,14 @@ class BaseVoter(ABC):
         self.link_pattern = link_pattern  # Pattern pour trouver le lien de vote sur survivalworld.fr
         self.interval_minutes = interval_minutes
         self.random_delay_max = random_delay_max
-        self.last_vote_time: datetime | None = None
+        self.last_vote_time: datetime | None = None  # Dernier vote réussi
         self.vote_count: int = 0
         self.consecutive_failures: int = 0
         self.next_vote_available: datetime | None = None
         self.last_error: str | None = None
+        # Tenus par le scheduler, pour l'affichage
+        self.next_run: datetime | None = None
+        self.voting: bool = False
         # Multiplicateur de timeouts (2.0 pour les comptes via proxy)
         self.timeout_factor: float = 1.0
 
@@ -32,6 +39,19 @@ class BaseVoter(ABC):
     def log_prefix(self) -> str:
         """Préfixe pour les logs : [pseudo][site]."""
         return f"[{self.pseudo}][{self.name}]"
+
+    @property
+    def status(self) -> str:
+        """État affiché dans l'interface : voting, error, cooldown, ok ou waiting."""
+        if self.voting:
+            return "voting"
+        if self.last_error:
+            return "error"
+        if self.next_vote_available and self.next_vote_available > datetime.now():
+            return "cooldown"
+        if self.vote_count > 0:
+            return "ok"
+        return "waiting"
 
     # Sous-classes peuvent mettre quick_close = True pour fermer la page externe immédiatement
     quick_close = False
@@ -95,102 +115,21 @@ class BaseVoter(ABC):
 
     async def vote(self, page) -> bool:
         """Effectue le vote en passant par survivalworld.fr/vote."""
+        self.next_vote_available = None
         try:
-            # 1. Naviguer vers survivalworld.fr/vote
-            logger.debug("%s Navigation vers %s", self.log_prefix, SURVIVALWORLD_VOTE_URL)
-            await page.goto(SURVIVALWORLD_VOTE_URL, wait_until="domcontentloaded")
-            await human_delay(0.3, 0.8)
+            await self._open_vote_page(page)
+            vote_link = await self._find_vote_link(page)
 
-            # 1b. Gérer la popup de cookies si elle apparaît
-            # Attendre un peu que le CMP se charge (ils sont souvent asynchrones)
-            try:
-                await page.wait_for_timeout(int(1500 * self.timeout_factor))
-            except Exception:
-                pass
-            cookie_handled = await self._handle_cookie_consent(page)
-            if not cookie_handled:
-                logger.debug("%s Pas de popup de cookies détectée", self.log_prefix)
-
-            # 2. Entrer le pseudo si le champ est visible (pas connecté)
-            try:
-                pseudo_input = page.locator("input[type='text']").first
-                is_visible = await pseudo_input.is_visible()
-                if is_visible:
-                    await pseudo_input.click()
-                    await pseudo_input.fill(self.pseudo)
-                    await human_delay(0.2, 0.4)
-
-                    # 3. Cliquer sur Continuer
-                    continuer_btn = page.locator(
-                        "button:has-text('Continuer'), "
-                        "input[type='submit'][value*='ontinuer'], "
-                        "a:has-text('Continuer')"
-                    ).first
-                    await continuer_btn.click()
-                    logger.debug("%s Pseudo '%s' saisi et Continuer cliqué", self.log_prefix, self.pseudo)
-                    await human_delay(0.5, 1.0)
-
-                    # 3b. La popup cookies peut apparaître après le clic sur Continuer
-                    await self._handle_cookie_consent(page)
-                else:
-                    logger.debug("%s Champ pseudo non visible, session active", self.log_prefix)
-            except Exception:
-                logger.debug("%s Champ pseudo non trouvé, session peut-être active", self.log_prefix)
-
-            # 4. Attendre le chargement complet de la page
-            await page.wait_for_load_state("domcontentloaded")
-            await human_delay(0.3, 0.6)
-
-            # 5. Trouver le lien de vote correspondant par pattern d'URL
-            vote_link = page.locator(f"a[href*='{self.link_pattern}']").first
-            try:
-                await vote_link.wait_for(state="visible", timeout=int(10000 * self.timeout_factor))
-            except Exception:
-                logger.error(
-                    "%s Lien de vote introuvable (pattern: %s)",
-                    self.log_prefix, self.link_pattern,
-                )
-                self.record_failure(f"Lien de vote introuvable (pattern: {self.link_pattern})")
-                return False
-
-            logger.debug("%s Lien de vote trouvé, vérification du cooldown...", self.log_prefix)
-            await human_delay(0.3, 0.6)
-
-            # 5b. Vérifier si le bouton est en cooldown (classe "disabled")
             force_click = False
-            is_disabled = await vote_link.evaluate("el => el.classList.contains('disabled')")
-            if is_disabled:
-                # Attendre que le JS active le bouton (cooldown peut expirer pendant le chargement)
-                try:
-                    enabled_link = page.locator(
-                        f"a[href*='{self.link_pattern}']:not(.disabled)"
-                    ).first
-                    await enabled_link.wait_for(state="visible", timeout=int(10000 * self.timeout_factor))
+            if await vote_link.evaluate("el => el.classList.contains('disabled')"):
+                enabled_link = await self._wait_for_enabled_link(page)
+                if enabled_link:
                     vote_link = enabled_link
-                    logger.debug("%s Bouton de vote activé après attente", self.log_prefix)
-                except Exception:
-                    # Bouton toujours désactivé — vérifier data-vote-time
-                    vote_time_str = await vote_link.get_attribute("data-vote-time")
-                    if vote_time_str:
-                        try:
-                            vote_time_ms = int(vote_time_str)
-                            now_ms = int(time.time() * 1000)
-                            remaining_ms = vote_time_ms - now_ms
-                            if remaining_ms > 0:
-                                remaining_min = remaining_ms / 60000
-                                self.next_vote_available = datetime.fromtimestamp(
-                                    vote_time_ms / 1000
-                                )
-                                logger.info(
-                                    "%s Vote en cooldown, disponible dans %.0f min (à %s)",
-                                    self.log_prefix,
-                                    remaining_min,
-                                    self.next_vote_available.strftime("%H:%M"),
-                                )
-                                # Pas de record_failure : le cooldown est un comportement normal
-                                return False
-                        except ValueError:
-                            pass
+                else:
+                    available_at = await self._read_cooldown_end(vote_link)
+                    if available_at:
+                        self.record_cooldown(available_at)
+                        return False
                     # data-vote-time absent ou expiré — tenter un clic forcé
                     logger.warning(
                         "%s Bouton marqué désactivé, tentative de clic forcé",
@@ -198,81 +137,139 @@ class BaseVoter(ABC):
                     )
                     force_click = True
 
-            # 6. Cliquer sur le lien de vote (ouvre un nouvel onglet)
+            # Cliquer sur le lien de vote (ouvre un nouvel onglet)
             async with page.context.expect_page() as new_page_info:
                 await vote_link.click(force=force_click)
-
             new_page = await new_page_info.value
             await new_page.wait_for_load_state("domcontentloaded")
 
             if self.quick_close:
                 # Fermer l'onglet externe immédiatement (vote comptabilisé au chargement)
                 logger.debug("%s Page externe chargée, fermeture immédiate", self.log_prefix)
-                if not new_page.is_closed():
-                    await new_page.close()
-
-                # Attendre la popup "Fermer" sur survivalworld.fr
-                # NE PAS actualiser la page, sinon le vote n'est pas pris en compte
-                logger.debug(
-                    "%s Attente de la popup de confirmation sur survivalworld.fr...",
-                    self.log_prefix,
-                )
-                try:
-                    fermer_btn = page.locator(
-                        "button:has-text('Fermer'), "
-                        "a:has-text('Fermer')"
-                    ).first
-                    await fermer_btn.wait_for(
-                        state="visible",
-                        timeout=int(30000 * self.timeout_factor),
-                    )
-                    await human_delay(0.3, 0.6)
-                    await fermer_btn.click()
-                    logger.debug("%s Popup de confirmation fermée", self.log_prefix)
-                    success = True
-                except Exception:
-                    logger.warning(
-                        "%s Popup 'Fermer' non détectée après 30s",
-                        self.log_prefix,
-                    )
-                    success = False
+                await new_page.close()
+                # NE PAS actualiser survivalworld.fr, sinon le vote n'est pas pris en compte
+                if not await self._close_confirmation(page, 30000):
+                    raise VoteError("Pas de confirmation du vote sur survivalworld.fr")
             else:
                 await human_delay(0.3, 0.6)
-
-                # 7. Effectuer le vote sur le site externe
                 logger.debug("%s Gestion du vote sur le site externe...", self.log_prefix)
                 success = await self._handle_external_vote(new_page)
-
-                # 8. Fermer l'onglet externe
                 if not new_page.is_closed():
                     await new_page.close()
+                await self._close_confirmation(page, 5000)
+                if not success:
+                    if self.next_vote_available:
+                        return False  # Cooldown annoncé par le site externe
+                    raise VoteError("Échec du vote sur le site externe")
 
-                # 9. Gérer la popup de confirmation sur survivalworld.fr
-                try:
-                    fermer_btn = page.locator(
-                        "button:has-text('Fermer'), "
-                        "a:has-text('Fermer')"
-                    ).first
-                    await fermer_btn.wait_for(state="visible", timeout=int(5000 * self.timeout_factor))
-                    await fermer_btn.click()
-                    logger.debug("%s Popup de confirmation fermée", self.log_prefix)
-                except Exception:
-                    logger.debug("%s Pas de popup de confirmation détectée", self.log_prefix)
-
-            if success:
-                self.record_success()
-            else:
-                self.record_failure("Échec du vote sur le site externe")
-
-            return success
+            self.record_success()
+            return True
 
         except Exception as e:
             self.record_failure(str(e))
             return False
+        finally:
+            await self._close_other_pages(page)
+
+    async def _open_vote_page(self, page):
+        """Ouvre survivalworld.fr/vote, accepte les cookies et saisit le pseudo."""
+        logger.debug("%s Navigation vers %s", self.log_prefix, SURVIVALWORLD_VOTE_URL)
+        await page.goto(SURVIVALWORLD_VOTE_URL, wait_until="domcontentloaded")
+        await human_delay(0.3, 0.8)
+
+        # Attendre un peu que le CMP se charge (ils sont souvent asynchrones)
+        await page.wait_for_timeout(int(1500 * self.timeout_factor))
+        if not await self._handle_cookie_consent(page):
+            logger.debug("%s Pas de popup de cookies détectée", self.log_prefix)
+
+        # Entrer le pseudo si le champ est visible (pas connecté)
+        try:
+            pseudo_input = page.locator("input[type='text']").first
+            if await pseudo_input.is_visible():
+                await pseudo_input.click()
+                await pseudo_input.fill(self.pseudo)
+                await human_delay(0.2, 0.4)
+
+                continuer_btn = page.locator(
+                    "button:has-text('Continuer'), "
+                    "input[type='submit'][value*='ontinuer'], "
+                    "a:has-text('Continuer')"
+                ).first
+                await continuer_btn.click()
+                logger.debug("%s Pseudo '%s' saisi et Continuer cliqué", self.log_prefix, self.pseudo)
+                await human_delay(0.5, 1.0)
+
+                # La popup cookies peut apparaître après le clic sur Continuer
+                await self._handle_cookie_consent(page)
+            else:
+                logger.debug("%s Champ pseudo non visible, session active", self.log_prefix)
+        except Exception as e:
+            logger.debug("%s Saisie du pseudo impossible, session peut-être active: %s", self.log_prefix, e)
+
+        await page.wait_for_load_state("domcontentloaded")
+        await human_delay(0.3, 0.6)
+
+    async def _find_vote_link(self, page):
+        """Trouve le lien de vote correspondant par pattern d'URL."""
+        vote_link = page.locator(f"a[href*='{self.link_pattern}']").first
+        try:
+            await vote_link.wait_for(state="visible", timeout=int(10000 * self.timeout_factor))
+        except Exception:
+            raise VoteError(f"Lien de vote introuvable (pattern: {self.link_pattern})") from None
+        logger.debug("%s Lien de vote trouvé, vérification du cooldown...", self.log_prefix)
+        await human_delay(0.3, 0.6)
+        return vote_link
+
+    async def _wait_for_enabled_link(self, page):
+        """Attend que le JS active le bouton (le cooldown peut expirer pendant le chargement)."""
+        enabled_link = page.locator(f"a[href*='{self.link_pattern}']:not(.disabled)").first
+        try:
+            await enabled_link.wait_for(state="visible", timeout=int(10000 * self.timeout_factor))
+        except Exception:
+            return None
+        logger.debug("%s Bouton de vote activé après attente", self.log_prefix)
+        return enabled_link
+
+    @staticmethod
+    async def _read_cooldown_end(vote_link) -> datetime | None:
+        """Lit la fin du cooldown dans data-vote-time (None si absente ou déjà passée)."""
+        try:
+            vote_time_ms = int(await vote_link.get_attribute("data-vote-time") or "")
+        except ValueError:
+            return None
+        if vote_time_ms <= time.time() * 1000:
+            return None
+        return datetime.fromtimestamp(vote_time_ms / 1000)
+
+    async def _close_confirmation(self, page, timeout_ms: int) -> bool:
+        """Attend et ferme la popup de confirmation de survivalworld.fr. False si elle ne vient pas."""
+        try:
+            fermer_btn = page.locator("button:has-text('Fermer'), a:has-text('Fermer')").first
+            await fermer_btn.wait_for(state="visible", timeout=int(timeout_ms * self.timeout_factor))
+            await human_delay(0.3, 0.6)
+            await fermer_btn.click()
+            logger.debug("%s Popup de confirmation fermée", self.log_prefix)
+            return True
+        except Exception:
+            logger.debug("%s Pas de popup de confirmation détectée", self.log_prefix)
+            return False
+
+    @staticmethod
+    async def _close_other_pages(page):
+        """Ferme les onglets ouverts pendant le vote, même après une erreur."""
+        for other in page.context.pages:
+            if other is not page:
+                try:
+                    await other.close()
+                except Exception:
+                    pass
 
     @abstractmethod
     async def _handle_external_vote(self, page) -> bool:
-        """Gère le vote sur le site externe (nouvel onglet). Retourne True si succès."""
+        """Gère le vote sur le site externe (nouvel onglet). Retourne True si succès.
+
+        Si le site annonce un temps d'attente, appeler record_cooldown() et retourner False.
+        """
         pass
 
     def record_success(self):
@@ -286,10 +283,21 @@ class BaseVoter(ABC):
             self.log_prefix, self.vote_count,
         )
 
+    def record_cooldown(self, available_at: datetime):
+        """Enregistre un cooldown : comportement normal, pas un échec."""
+        self.next_vote_available = available_at
+        self.consecutive_failures = 0
+        self.last_error = None
+        remaining_min = (available_at - datetime.now()).total_seconds() / 60
+        logger.info(
+            "%s Vote en cooldown, disponible dans %.0f min (à %s)",
+            self.log_prefix, remaining_min, available_at.strftime("%H:%M"),
+        )
+
     def record_failure(self, error: str):
         """Enregistre un échec de vote."""
         self.consecutive_failures += 1
-        self.last_vote_time = datetime.now()
+        self.next_vote_available = None
         self.last_error = error
         if self.consecutive_failures >= 3:
             logger.warning(
