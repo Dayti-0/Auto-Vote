@@ -108,7 +108,7 @@ class VoteScheduler:
         # Vote immédiat au démarrage
         await self._execute_vote(account, voter)
 
-        while True:
+        while not voter.blocked:
             delay = self._compute_smart_delay(voter)
             next_time = datetime.now() + timedelta(seconds=delay)
             voter.next_run = next_time
@@ -122,6 +122,12 @@ class VoteScheduler:
             )
             await asyncio.sleep(delay)
             await self._execute_vote(account, voter)
+
+        voter.consecutive_failures = 0
+        logger.warning(
+            "[%s][%s] Captcha : site abandonné jusqu'au prochain démarrage",
+            account.pseudo, voter.name,
+        )
 
     async def _execute_vote(self, account: AccountVoters, voter: BaseVoter):
         """Exécute un vote sur un site, avec gestion des erreurs navigateur."""

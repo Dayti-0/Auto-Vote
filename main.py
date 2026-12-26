@@ -176,7 +176,7 @@ async def main():
     scheduler_task = asyncio.create_task(scheduler.start())
     shutdown_task = asyncio.create_task(shutdown_event.wait())
 
-    # Le scheduler ne s'arrête jamais de lui-même, sauf erreur
+    # Le scheduler ne s'arrête de lui-même que sur erreur, ou si tous les sites demandent un captcha
     await asyncio.wait({scheduler_task, shutdown_task}, return_when=asyncio.FIRST_COMPLETED)
     if not shutdown_event.is_set():
         logger.error("Les boucles de vote se sont arrêtées")

@@ -36,6 +36,8 @@ Le site `https://survivalworld.fr/vote` contient :
   5. Fermer la page
 - **Intervalle** : 90 minutes + marge aléatoire de 2-5 min
 
+- **Décembre 2026** : le site affiche un captcha Cloudflare. Désactivé par défaut. Ne pas contourner les captchas : un site qui en affiche un est abandonné (`BaseVoter.blocked`).
+
 ### Site 2 : serveur-prive.net (toutes les 1h30)
 - **URL** : `https://serveur-prive.net/minecraft/survivalworld/vote`
 - **Procédure** :

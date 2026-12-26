@@ -50,6 +50,8 @@ class BaseVoter(ABC):
         # Tenus par le scheduler, pour l'affichage
         self.next_run: datetime | None = None
         self.voting: bool = False
+        # Le dernier essai est tombé sur un captcha
+        self.needs_human: bool = False
         # Multiplicateur de timeouts (2.0 pour les comptes via proxy)
         self.timeout_factor: float = 1.0
 
@@ -60,9 +62,11 @@ class BaseVoter(ABC):
 
     @property
     def status(self) -> str:
-        """État affiché dans l'interface : voting, error, cooldown, ok ou waiting."""
+        """État affiché dans l'interface : voting, blocked, error, cooldown, ok ou waiting."""
         if self.voting:
             return "voting"
+        if self.blocked:
+            return "blocked"
         if self.last_error:
             return "error"
         if self.next_vote_available and self.next_vote_available > datetime.now():
@@ -70,6 +74,14 @@ class BaseVoter(ABC):
         if self.vote_count > 0:
             return "ok"
         return "waiting"
+
+    @property
+    def blocked(self) -> bool:
+        """Captcha sur un site où aucun vote n'a réussi depuis le démarrage : inutile d'insister.
+
+        Si un vote y a déjà réussi, le captcha est sans doute passager.
+        """
+        return self.needs_human and self.vote_count == 0
 
     # Sous-classes peuvent mettre quick_close = True si charger la page externe suffit pour voter
     quick_close = False
@@ -134,6 +146,7 @@ class BaseVoter(ABC):
     async def vote(self, page) -> bool:
         """Effectue le vote en passant par survivalworld.fr/vote."""
         self.next_vote_available = None
+        self.needs_human = False
         try:
             await self._open_vote_page(page)
             vote_link = await self._find_vote_link(page)
@@ -313,7 +326,8 @@ class BaseVoter(ABC):
             self.log_prefix, title, self.name,
         )
         if anti_bot:
-            return f"{self.name} demande une vérification anti-robot, à faire à la main"
+            self.needs_human = True
+            return "Vérification anti-robot : vote automatique impossible"
         return None
 
     @staticmethod
@@ -337,6 +351,7 @@ class BaseVoter(ABC):
     def record_success(self):
         """Enregistre un vote réussi."""
         self.vote_count += 1
+        self.needs_human = False
         self.consecutive_failures = 0
         self.last_vote_time = datetime.now()
         self.last_error = None

@@ -4,6 +4,7 @@
     var LABELS = {
         voting: ['Vote en cours', 'badge-info'],
         error: ['Erreur', 'badge-error'],
+        blocked: ['Abandonné', 'badge-waiting'],
         cooldown: ['Cooldown', 'badge-cooldown'],
         ok: ['OK', 'badge-ok'],
         waiting: ['En attente', 'badge-waiting']
@@ -44,7 +45,7 @@
             badge.textContent = label[0];
             var statusCell = cell(row, '');
             statusCell.appendChild(badge);
-            if (entry.last_error && entry.status === 'error') {
+            if (entry.last_error && (entry.status === 'error' || entry.status === 'blocked')) {
                 var detail = document.createElement('small');
                 detail.className = 'error-text';
                 detail.textContent = entry.last_error;

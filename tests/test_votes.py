@@ -121,6 +121,7 @@ def test_verification_anti_robot_signalee(classe, ajout):
     assert succes is False
     assert voter.vote_count == 0
     assert "anti-robot" in voter.last_error
+    assert voter.status == "blocked"
 
 
 @pytest.mark.parametrize("popup", [True, False])

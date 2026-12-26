@@ -25,6 +25,7 @@ class FauxVoter(BaseVoter):
         if resultat == "ok":
             self.record_success()
             return True
+        self.needs_human = resultat == "captcha"
         if resultat == "cooldown":
             self.record_cooldown(datetime.now() + timedelta(minutes=30))
         else:
@@ -130,6 +131,37 @@ def test_un_seul_redemarrage_pour_plusieurs_comptes():
     assert asyncio.run(scenario()) == 1
 
 
+def boucler(voter, monkeypatch, essais):
+    """Fait tourner la boucle d'un site sans attendre, `essais` votes au plus."""
+    async def scenario():
+        async def sans_attendre(_secondes):
+            if not voter.resultats:
+                raise asyncio.CancelledError
+
+        monkeypatch.setattr("scheduler.asyncio.sleep", sans_attendre)
+        compte = AccountVoters("Nix", None, [voter])
+        try:
+            await VoteScheduler(FauxNavigateur(), [compte])._vote_loop(compte, voter)
+        except asyncio.CancelledError:
+            pass
+        return essais - len(voter.resultats)
+
+    return asyncio.run(scenario())
+
+
+def test_site_a_captcha_abandonne(monkeypatch):
+    voter = FauxVoter(["captcha", "ok"])
+    assert boucler(voter, monkeypatch, 2) == 1
+    assert voter.status == "blocked"
+    assert voter.next_run is None and voter.consecutive_failures == 0
+
+
+def test_captcha_passager_apres_un_vote_reussi(monkeypatch):
+    voter = FauxVoter(["ok", "captcha", "ok"])
+    assert boucler(voter, monkeypatch, 3) == 3
+    assert voter.vote_count == 2 and voter.status == "ok"
+
+
 def test_delai_avant_le_prochain_vote():
     voter = FauxVoter([])
     assert VoteScheduler._compute_smart_delay(voter) == 90 * 60
@@ -216,6 +248,15 @@ def test_echec_du_navigateur_affiche(manager, monkeypatch):
     attendre(lambda: not manager.is_running)
     erreur = manager.get_status()["error"]
     assert "playwright install chromium" in erreur and "ligne 2" not in erreur
+
+
+def test_tous_les_sites_ont_un_captcha(manager, monkeypatch):
+    monkeypatch.setattr(
+        vote_manager, "build_voters", lambda *_args, **_kwargs: [FauxVoter(["captcha"])],
+    )
+    manager.start()
+    attendre(lambda: not manager.is_running)
+    assert "captcha" in manager.get_status()["error"]
 
 
 def test_aucun_compte_affiche(manager, monkeypatch):

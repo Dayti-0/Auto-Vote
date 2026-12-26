@@ -206,6 +206,8 @@ class VoteManager:
             self._account_groups = account_groups
             self._start_time = datetime.now()
             await scheduler.start()
+            if all(voter.blocked for ag in account_groups for voter in ag.voters):
+                raise RuntimeError("Tous les sites actifs demandent un captcha : aucun vote automatique possible.")
             raise RuntimeError("Les boucles de vote se sont arrêtées, voir les logs.")
         finally:
             await scheduler.stop()
