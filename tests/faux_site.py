@@ -25,15 +25,20 @@ document.getElementById('connexion').addEventListener('submit', function (e) {
 document.querySelectorAll('#liens a').forEach(function (a) {
     a.addEventListener('click', function () {
         if (!%(popup)s) { return; }
-        setTimeout(function () {
+        var attente = setInterval(async function () {
+            if ((await (await fetch('/etat')).text()) !== 'vote') { return; }
+            clearInterval(attente);
             var b = document.createElement('button');
             b.textContent = 'Fermer';
             b.onclick = function () { window.popupFermee = true; b.remove(); };
             document.body.appendChild(b);
-        }, 100);
+        }, 50);
     });
 });
 </script></body></html>"""
+
+# Le vote n'est compté que si l'onglet reste ouvert assez longtemps
+SCRIPT_COMPTE_TARD = "<script>setTimeout(function () { fetch('/compte'); }, 500);</script>"
 
 PAGE_EXTERNE = """<!DOCTYPE html><html lang="fr"><meta charset="utf-8"><body>
 <input id="pseudo" value=""><button id="vote-action">Voter</button>
@@ -49,13 +54,16 @@ class FauxSite:
     """Réglages du faux site et journal des adresses demandées."""
 
     def __init__(self, liens=None, attributs="", popup=True, toast="Félicitations, merci pour ton vote !",
-                 externe_bloque=False, externe_fige=False):
+                 externe_bloque=False, externe_fige=False, compte_tard=False, ajout_externe=""):
         self.liens = LIENS if liens is None else liens
         self.attributs = attributs
         self.popup = popup
         self.toast = toast
         self.externe_bloque = externe_bloque
         self.externe_fige = externe_fige
+        self.compte_tard = compte_tard
+        self.ajout_externe = ajout_externe
+        self.vote_compte = False
         self.visites: list[str] = []
         self.refusees: list[str] = []
 
@@ -65,7 +73,12 @@ class FauxSite:
     async def _repondre(self, route):
         adresse = route.request.url
         hote = urlparse(adresse).hostname or ""
-        if hote == "survivalworld.fr":
+        if hote == "survivalworld.fr" and adresse.endswith("/etat"):
+            corps = "vote" if self.vote_compte else "attente"
+        elif hote in LIENS and adresse.endswith("/compte"):
+            self.vote_compte = True
+            corps = ""
+        elif hote == "survivalworld.fr":
             self.visites.append(adresse)
             liens = "".join(
                 f'<p><a target="_blank" href="{url}" {self.attributs}>Voter {nom}</a></p>'
@@ -79,7 +92,11 @@ class FauxSite:
                 return
             if adresse.endswith("/fige.js"):
                 return  # Requête laissée sans réponse
-            corps = PAGE_EXTERNE % {"toast": self.toast}
+            corps = PAGE_EXTERNE % {"toast": self.toast} + self.ajout_externe
+            if self.compte_tard:
+                corps += SCRIPT_COMPTE_TARD
+            else:
+                self.vote_compte = True
             if self.externe_fige:
                 corps = '<script src="/fige.js"></script>' + corps
         else:

@@ -1,13 +1,30 @@
 import logging
+import os
 import time
 from abc import ABC, abstractmethod
 from datetime import datetime
 
 from browser import human_delay
+from config import BASE_DIR
 
 logger = logging.getLogger("auto-voter")
 
 SURVIVALWORLD_VOTE_URL = "https://survivalworld.fr/vote"
+
+# Captures d'écran du dernier échec de chaque site
+CAPTURES_DIR = os.path.join(BASE_DIR, "logs")
+
+# Attente de la confirmation : d'abord onglet externe ouvert, puis une fois refermé
+CONFIRMATION_OPEN_MS = 20000
+CONFIRMATION_CLOSED_MS = 15000
+
+# Page d'attente Cloudflare, ou captcha visible dans la page de vote
+_ANTI_BOT_JS = """() => {
+    if (window._cf_chl_opt || /^(just a moment|un instant)/i.test(document.title)) { return true; }
+    const captchas = '.cf-turnstile, .g-recaptcha, .h-captcha, iframe[src*="challenges.cloudflare.com"], '
+        + 'iframe[src*="recaptcha"][src*="anchor"], iframe[src*="hcaptcha.com"]';
+    return [...document.querySelectorAll(captchas)].some(e => e.getClientRects().length > 0);
+}"""
 
 
 class VoteError(Exception):
@@ -53,7 +70,7 @@ class BaseVoter(ABC):
             return "ok"
         return "waiting"
 
-    # Sous-classes peuvent mettre quick_close = True pour fermer la page externe immédiatement
+    # Sous-classes peuvent mettre quick_close = True si charger la page externe suffit pour voter
     quick_close = False
 
     async def _handle_cookie_consent(self, page) -> bool:
@@ -144,23 +161,33 @@ class BaseVoter(ABC):
             await new_page.wait_for_load_state("domcontentloaded")
 
             if self.quick_close:
-                # Fermer l'onglet externe immédiatement (vote comptabilisé au chargement)
-                logger.debug("%s Page externe chargée, fermeture immédiate", self.log_prefix)
-                await new_page.close()
-                # NE PAS actualiser survivalworld.fr, sinon le vote n'est pas pris en compte
-                if not await self._close_confirmation(page, 30000):
-                    raise VoteError("Pas de confirmation du vote sur survivalworld.fr")
+                # Garder l'onglet ouvert : le vote peut n'être compté qu'après les scripts de la page.
+                # NE PAS actualiser survivalworld.fr, sinon le vote n'est pas pris en compte.
+                logger.debug("%s Page externe chargée, attente de la confirmation", self.log_prefix)
+                if not await self._close_confirmation(page, CONFIRMATION_OPEN_MS):
+                    problem = await self._diagnose(page, new_page)
+                    await new_page.close()
+                    if not await self._close_confirmation(page, CONFIRMATION_CLOSED_MS):
+                        raise VoteError(problem or "Pas de confirmation du vote sur survivalworld.fr")
             else:
                 await human_delay(0.3, 0.6)
                 logger.debug("%s Gestion du vote sur le site externe...", self.log_prefix)
                 success = await self._handle_external_vote(new_page)
+                problem = None
+                if not success and not self.next_vote_available:
+                    problem = await self._diagnose(page, new_page)
                 if not new_page.is_closed():
                     await new_page.close()
-                await self._close_confirmation(page, 5000)
+                confirmed = await self._close_confirmation(page, 5000)
                 if not success:
                     if self.next_vote_available:
                         return False  # Cooldown annoncé par le site externe
-                    raise VoteError("Échec du vote sur le site externe")
+                    raise VoteError(problem or "Échec du vote sur le site externe")
+                if not confirmed:
+                    logger.warning(
+                        "%s Vote envoyé, mais survivalworld.fr ne l'a pas confirmé : vérifie en jeu",
+                        self.log_prefix,
+                    )
 
             self.record_success()
             return True
@@ -253,6 +280,30 @@ class BaseVoter(ABC):
         except Exception:
             logger.debug("%s Pas de popup de confirmation détectée", self.log_prefix)
             return False
+
+    async def _diagnose(self, page, external_page) -> str | None:
+        """Enregistre ce qu'affichent les deux pages. Retourne la cause de l'échec si elle est connue."""
+        for label, tab in (("survivalworld", page), ("site_externe", external_page)):
+            path = os.path.join(CAPTURES_DIR, f"echec_{self.name}_{label}.png")
+            try:
+                os.makedirs(CAPTURES_DIR, exist_ok=True)
+                await tab.screenshot(path=path, timeout=5000)
+            except Exception as e:
+                logger.debug("%s Capture d'écran impossible: %s", self.log_prefix, e)
+
+        try:
+            title = await external_page.title()
+            anti_bot = await external_page.evaluate(_ANTI_BOT_JS)
+        except Exception as e:
+            logger.debug("%s Page externe illisible: %s", self.log_prefix, e)
+            return None
+        logger.warning(
+            "%s Pas de confirmation. Page externe : « %s ». Captures : logs/echec_%s_*.png",
+            self.log_prefix, title, self.name,
+        )
+        if anti_bot:
+            return f"{self.name} demande une vérification anti-robot, à faire à la main"
+        return None
 
     @staticmethod
     async def _close_other_pages(page):

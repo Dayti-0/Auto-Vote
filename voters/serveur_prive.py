@@ -22,5 +22,5 @@ class ServeurPriveVoter(BaseVoter):
     quick_close = True
 
     async def _handle_external_vote(self, page: Page) -> bool:
-        """Le vote est comptabilisé au chargement — on ferme immédiatement."""
+        """Jamais appelé : le vote est comptabilisé au chargement (quick_close)."""
         return True

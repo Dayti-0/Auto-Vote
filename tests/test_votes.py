@@ -18,6 +18,12 @@ RELAIS_FERME = "http://127.0.0.1:9"
 
 
 @pytest.fixture(autouse=True)
+def captures(monkeypatch, tmp_path):
+    monkeypatch.setattr(voters.base, "CAPTURES_DIR", str(tmp_path))
+    return tmp_path
+
+
+@pytest.fixture(autouse=True)
 def sans_pause(monkeypatch):
     async def pause_courte(*_args):
         await asyncio.sleep(0.01)
@@ -81,12 +87,44 @@ def test_lien_introuvable():
     assert "introuvable" in voter.last_error
 
 
-def test_pas_de_confirmation():
+def test_pas_de_confirmation(captures):
     voter = ServeurPriveVoter("Testeur")
     succes, onglets = voter_une_fois(voter, FauxSite(popup=False))
     assert succes is False
     assert voter.consecutive_failures == 1
+    assert "Pas de confirmation" in voter.last_error
     assert onglets == []
+    assert sorted(f.name for f in captures.iterdir()) == [
+        "echec_serveur-prive.net_site_externe.png",
+        "echec_serveur-prive.net_survivalworld.png",
+    ]
+
+
+@pytest.mark.parametrize("classe", [ServeurPriveVoter, ServeurMinecraftVoter])
+def test_vote_compte_apres_le_chargement(classe):
+    """Fermer l'onglet externe dès le chargement ferait perdre ce vote."""
+    voter = classe("Testeur")
+    succes, onglets = voter_une_fois(voter, FauxSite(compte_tard=True))
+    assert succes is True
+    assert onglets == []
+
+
+@pytest.mark.parametrize("ajout", [
+    "<script>document.title = 'Just a moment...';</script>",
+    '<div class="cf-turnstile">Vérifiez que vous êtes humain</div>',
+])
+def test_verification_anti_robot_signalee(ajout):
+    voter = ServeurPriveVoter("Testeur")
+    succes, _ = voter_une_fois(voter, FauxSite(popup=False, ajout_externe=ajout))
+    assert succes is False
+    assert "anti-robot" in voter.last_error
+
+
+def test_clic_non_confirme_par_survivalworld(caplog):
+    voter = ServeurMinecraftVoteVoter("Testeur")
+    succes, _ = voter_une_fois(voter, FauxSite(popup=False))
+    assert succes is True
+    assert "ne l'a pas confirmé" in caplog.text
 
 
 def test_onglet_ferme_meme_si_le_site_externe_ne_repond_pas():

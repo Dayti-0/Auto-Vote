@@ -53,6 +53,8 @@ L'interface n'est visible que depuis ton ordinateur. Mettre `host: "0.0.0.0"` l'
 
 - **« Chromium ne démarre pas »** : lance `playwright install chromium`.
 - **« Lien de vote introuvable »** : la page de vote a sans doute changé. Mets `headless: false` pour regarder.
+- **« Pas de confirmation du vote »** : survivalworld.fr n'a pas affiché sa popup. Regarde les captures `logs/echec_<site>_*.png`, elles montrent les deux pages au moment de l'échec.
+- **« demande une vérification anti-robot »** : le site veut un humain (captcha ou page Cloudflare). Le programme ne la contourne pas : vote à la main sur ce site, ou désactive-le dans **Configuration**.
 - **« Cooldown »** n'est pas une erreur : le site demande d'attendre, le vote repart tout seul ensuite.
 - Le détail est dans l'onglet **Logs** ou dans `logs/votes.log`.
 
