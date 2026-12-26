@@ -44,6 +44,10 @@ class ServeurMinecraftVoteVoter(BaseVoter):
             except Exception:
                 await page.wait_for_load_state("domcontentloaded", timeout=int(10000 * self.timeout_factor))
 
+            # Captcha : seul un humain peut voter, ne rien cliquer
+            if await self._has_anti_bot(page):
+                return False
+
             # 2. Remplir le champ pseudo si visible (pré-rempli via ?pseudo= dans l'URL)
             logger.debug("%s Recherche du champ pseudo sur le site externe", self.log_prefix)
             pseudo_input = page.locator("#pseudo")
@@ -100,19 +104,10 @@ class ServeurMinecraftVoteVoter(BaseVoter):
             except Exception:
                 logger.debug("%s Pas de toast détecté, vérification alternative", self.log_prefix)
 
-            # 5. Fallback : chercher un message de confirmation dans la page
-            try:
-                confirmation = page.locator(
-                    "text=/[Ff]élicitation|[Vv]ote.*enregistr|[Vv]ote.*comptabilis|[Mm]erci|[Vv]ote.*réussi/"
-                ).first
-                await confirmation.wait_for(state="visible", timeout=int(5000 * self.timeout_factor))
-                logger.debug("%s Message de confirmation détecté dans la page", self.log_prefix)
-            except Exception:
-                logger.info("%s Pas de confirmation explicite, le vote a probablement été envoyé", self.log_prefix)
-
-            # 6. Délai final pour s'assurer que le vote est bien enregistré côté serveur
+            # 5. Pas de réponse claire : survivalworld.fr dira si le vote a compté (voir BaseVoter.vote)
+            logger.debug("%s Pas de confirmation sur le site externe", self.log_prefix)
             await human_delay(2.0, 4.0)
-            return True
+            return False
 
         except Exception as e:
             logger.error("%s Erreur sur le site externe: %s", self.log_prefix, e)

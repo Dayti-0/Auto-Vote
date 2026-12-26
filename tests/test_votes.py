@@ -112,12 +112,24 @@ def test_vote_compte_apres_le_chargement(classe):
 @pytest.mark.parametrize("ajout", [
     "<script>document.title = 'Just a moment...';</script>",
     '<div class="cf-turnstile">Vérifiez que vous êtes humain</div>',
+    '<div><input type="hidden" name="cf-turnstile-response"></div>',
 ])
-def test_verification_anti_robot_signalee(ajout):
-    voter = ServeurPriveVoter("Testeur")
+@pytest.mark.parametrize("classe", [ServeurPriveVoter, ServeurMinecraftVoteVoter])
+def test_verification_anti_robot_signalee(classe, ajout):
+    voter = classe("Testeur")
     succes, _ = voter_une_fois(voter, FauxSite(popup=False, ajout_externe=ajout))
     assert succes is False
+    assert voter.vote_count == 0
     assert "anti-robot" in voter.last_error
+
+
+@pytest.mark.parametrize("popup", [True, False])
+def test_sans_reponse_du_site_externe_survivalworld_decide(popup):
+    """Un « merci » quelque part dans la page ne prouve pas que le vote a compté."""
+    voter = ServeurMinecraftVoteVoter("Testeur")
+    succes, _ = voter_une_fois(voter, FauxSite(toast="", popup=popup, ajout_externe="<p>Merci de voter</p>"))
+    assert succes is popup
+    assert voter.vote_count == int(popup)
 
 
 def test_clic_non_confirme_par_survivalworld(caplog):

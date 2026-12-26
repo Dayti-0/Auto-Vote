@@ -20,6 +20,7 @@ CONFIRMATION_CLOSED_MS = 15000
 
 # Page d'attente Cloudflare, ou captcha visible dans la page de vote
 _ANTI_BOT_JS = """() => {
+    if (document.querySelector('[name="cf-turnstile-response"]')) { return true; }
     if (window._cf_chl_opt || /^(just a moment|un instant)/i.test(document.title)) { return true; }
     const captchas = '.cf-turnstile, .g-recaptcha, .h-captcha, iframe[src*="challenges.cloudflare.com"], '
         + 'iframe[src*="recaptcha"][src*="anchor"], iframe[src*="hcaptcha.com"]';
@@ -178,8 +179,10 @@ class BaseVoter(ABC):
                     problem = await self._diagnose(page, new_page)
                 if not new_page.is_closed():
                     await new_page.close()
-                confirmed = await self._close_confirmation(page, 5000)
-                if not success:
+                # Sans réponse claire du site externe, seule la popup de survivalworld.fr fait foi
+                unsure = not success and not problem and not self.next_vote_available
+                confirmed = await self._close_confirmation(page, CONFIRMATION_CLOSED_MS if unsure else 5000)
+                if not success and not (unsure and confirmed):
                     if self.next_vote_available:
                         return False  # Cooldown annoncé par le site externe
                     raise VoteError(problem or "Échec du vote sur le site externe")
@@ -281,6 +284,14 @@ class BaseVoter(ABC):
             logger.debug("%s Pas de popup de confirmation détectée", self.log_prefix)
             return False
 
+    @staticmethod
+    async def _has_anti_bot(page) -> bool:
+        """True si la page affiche un captcha ou une vérification Cloudflare."""
+        # Le cadre Cloudflare est souvent caché aux scripts de la page, mais visible ici
+        if any("challenges.cloudflare.com" in frame.url for frame in page.frames):
+            return True
+        return await page.evaluate(_ANTI_BOT_JS)
+
     async def _diagnose(self, page, external_page) -> str | None:
         """Enregistre ce qu'affichent les deux pages. Retourne la cause de l'échec si elle est connue."""
         for label, tab in (("survivalworld", page), ("site_externe", external_page)):
@@ -293,7 +304,7 @@ class BaseVoter(ABC):
 
         try:
             title = await external_page.title()
-            anti_bot = await external_page.evaluate(_ANTI_BOT_JS)
+            anti_bot = await self._has_anti_bot(external_page)
         except Exception as e:
             logger.debug("%s Page externe illisible: %s", self.log_prefix, e)
             return None
